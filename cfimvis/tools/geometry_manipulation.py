@@ -285,39 +285,83 @@ def mask_nodes(database_path: str, table_name:str, masked_table_name:str) -> Non
     data_conn.con.close()
     return
 
-def add_elevation(database_path:str, table_name:str, elevation_table:str, elevation_threshold:float = None) -> None:
+def add_elevation(database_path: str, table_name: str, elevation_table: str = 'hgrid_node_elevation',
+                  elevation_threshold: float = None, depth_threshold: float = None) -> None:
     """
-    Adds elevation data from an elevation table to a node table based on matching node IDs.
+    Adds elevation data from an elevation table (hgrid_node_elevation by default) to a node table,
+    evaluates node depth (wse - hgrid_elevation), classifies wet/dry status based on depth_threshold,
+    and updates the active node table with wet nodes for barycentric estimation.
 
     Args:
         database_path (str): Path to the DuckDB database file.
-        table_name (str): Name of the table containing the nodes to which elevation data will be added.
-        elevation_table (str): Name of the table containing elevation data.
-
-    Output:
-        - Updates the table specified by 'table_name' by adding the 'elevation' column 
-          from the 'elevation_table' for each matching 'node_id'. 
-        - Only nodes with non-null elevation values are retained in the resulting table.
+        table_name (str): Name of the table containing the nodes (e.g. 'nodes').
+        elevation_table (str): Name of the table containing elevation data (default 'hgrid_node_elevation').
+        elevation_threshold (float, optional): Optional elevation filter.
+        depth_threshold (float, optional): Threshold for wet node depth (wse - hgrid_elevation > threshold).
+                                           Defaults to 0.0 if None.
     """
     data_conn = ibis.duckdb.connect(database_path)
-    data_conn.raw_sql('LOAD spatial')
-    # If the threshold is provided, apply it to mask nodes
+    try:
+        data_conn.raw_sql('LOAD spatial')
+    except Exception:
+        pass
+
+    con = data_conn.con
+    tables = [t[0] for t in con.execute("SHOW TABLES").fetchall()]
+
+    if elevation_table in tables:
+        target_table = elevation_table
+    elif 'hgrid_node_elevation' in tables:
+        target_table = 'hgrid_node_elevation'
+    elif 'nodes_elevation' in tables:
+        target_table = 'nodes_elevation'
+    else:
+        raise ValueError(f"Neither '{elevation_table}' nor fallback elevation tables exist in database.")
+
+    cols = [c[0] for c in con.execute(f"DESCRIBE '{target_table}'").fetchall()]
+    elev_col = 'hgrid_elevation' if 'hgrid_elevation' in cols else 'elevation'
+
+    eff_depth_thresh = 0.0 if depth_threshold is None else float(depth_threshold)
+    print(f"Applying wet/dry classification using '{target_table}.{elev_col}' with depth_threshold > {eff_depth_thresh}")
+
     elevation_filter_sql = ""
     if elevation_threshold is not None:
         print(f"Applying elevation threshold: filtering for elevation >= {elevation_threshold}")
-        elevation_filter_sql = f"AND e.elevation >= {elevation_threshold}"
-        
-    data_conn.raw_sql(
+        elevation_filter_sql = f"AND e.{elev_col} >= {elevation_threshold}"
+
+    # Create 'nodes_all' preserving all masked nodes with wet/dry classification
+    con.execute(
         f"""
-        CREATE OR REPLACE TABLE '{table_name}' AS
-        SELECT n.node_id, n.long, n.lat, n.wse, e.elevation
+        CREATE OR REPLACE TABLE nodes_all AS
+        SELECT 
+            n.node_id, 
+            n.long, 
+            n.lat, 
+            n.wse, 
+            e.{elev_col} AS hgrid_elevation,
+            (n.wse - e.{elev_col}) AS node_depth,
+            (n.wse IS NOT NULL AND NOT isnan(n.wse) AND (n.wse - e.{elev_col}) > {eff_depth_thresh} {elevation_filter_sql}) AS is_wet
         FROM '{table_name}' AS n
-        LEFT JOIN '{elevation_table}' AS e
+        LEFT JOIN '{target_table}' AS e
         ON n.node_id = e.node_id
-        WHERE e.elevation IS NOT NULL
-            {elevation_filter_sql}; 
+        WHERE e.{elev_col} IS NOT NULL;
         """
     )
+
+    # Update active 'nodes' table with WET nodes only for barycentric estimation
+    con.execute(
+        f"""
+        CREATE OR REPLACE TABLE '{table_name}' AS
+        SELECT node_id, long, lat, wse, hgrid_elevation, node_depth
+        FROM nodes_all
+        WHERE is_wet = TRUE;
+        """
+    )
+
+    wet_count = con.execute(f"SELECT count(*) FROM '{table_name}'").fetchone()[0]
+    total_count = con.execute("SELECT count(*) FROM nodes_all").fetchone()[0]
+    dry_count = total_count - wet_count
+    print(f"Node classification complete: Total={total_count:,}, Wet={wet_count:,}, Dry={dry_count:,}")
+
     data_conn.con.close()
     return
-

@@ -136,6 +136,9 @@ if __name__ == '__main__':
         gm.write_to_database(database_path, 'elements', df=elements_df)
         rs.mask_elements(database_path)
         print('Added elements crosswalk to duckdb.\n')
+        print('Ingesting SCHISM hgrid node elevations ...')
+        rs.ingest_hgrid_node_elevation(database_path, file_path)
+        print('Added hgrid node elevations to duckdb.\n')
         print('Extracting elevation for nodes ...')
         gm.add_point_geo(database_path, 'nodes', 'lat', 'long')
         gm.extract_elevation(dem_path=dem_path, database_path=database_path) # output_dem_path
@@ -159,7 +162,8 @@ if __name__ == '__main__':
                 gm.write_to_database(database_path, 'nodes', df=point_df)
             
         gm.mask_nodes(database_path, 'nodes', 'nodes')
-        gm.add_elevation(database_path, 'nodes', 'nodes_elevation', elevation_threshold)
+        gm.add_elevation(database_path, 'nodes', 'hgrid_node_elevation',
+                         elevation_threshold=elevation_threshold, depth_threshold=depth_threshold)
         end_section_1 = time.time()
         time_section_1 = end_section_1 - start_section_1
         print('reading process complete.')
