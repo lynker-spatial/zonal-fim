@@ -280,3 +280,42 @@ def mask_elements(database_path: str) -> None:
     )
     data_conn.con.close()
     return
+
+def ingest_hgrid_node_elevation(database_path: str, gr3_path: str) -> None:
+    """
+    Ingests node elevations from a SCHISM hgrid.gr3 file directly into DuckDB table 'hgrid_node_elevation'.
+    In SCHISM modeling, elevation = -1.0 * depth.
+
+    Args:
+        database_path (str): Path to the DuckDB database file.
+        gr3_path (str): Path to the SCHISM hgrid.gr3 file.
+    """
+    with open(gr3_path, 'r') as f:
+        f.readline()  # header / title
+        line2 = f.readline().strip().split()
+        if len(line2) < 2:
+            raise ValueError(f"Invalid hgrid.gr3 format on line 2: '{line2}'")
+        num_elements, num_nodes = int(line2[0]), int(line2[1])
+
+    # (only columns 0=node_id, 3=depth)
+    df_nodes = pd.read_csv(
+        gr3_path,
+        skiprows=2,
+        nrows=num_nodes,
+        sep=r'\s+',
+        header=None,
+        usecols=[0, 3],
+        names=['node_id', 'depth'],
+        dtype={'node_id': 'int64', 'depth': 'float64'},
+        engine='c'
+    )
+    df_nodes['hgrid_elevation'] = -1.0 * df_nodes['depth']
+    df_nodes.drop(columns=['depth'], inplace=True)
+
+    con = duckdb.connect(database_path)
+    con.execute("CREATE OR REPLACE TABLE hgrid_node_elevation AS SELECT node_id, hgrid_elevation FROM df_nodes")
+    con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_hgrid_node_id ON hgrid_node_elevation(node_id)")
+    con.close()
+    return
+
+
